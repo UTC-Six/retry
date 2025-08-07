@@ -99,8 +99,31 @@ err := retry.Retry(context.Background(), businessFunction,
 err := retry.Retry(context.Background(), businessFunction,
     retry.WithCount(3),
     retry.WithDelay(100*time.Millisecond),
-    retry.WithBackoff(true), // 启用指数退避
-    retry.WithMaxDelay(2*time.Second), // 最大延迟
+    retry.WithExponentialBackoff(2*time.Second), // 指数退避策略
+)
+```
+
+### 自定义延迟策略
+
+```go
+// 自定义延迟策略
+type CustomDelay struct{}
+
+func (c *CustomDelay) Delay(ctx context.Context, attempt int, baseDelay time.Duration) error {
+    // 自定义延迟逻辑
+    delay := baseDelay * time.Duration(attempt+1)
+    select {
+    case <-time.After(delay):
+        return nil
+    case <-ctx.Done():
+        return ctx.Err()
+    }
+}
+
+err := retry.Retry(context.Background(), businessFunction,
+    retry.WithCount(3),
+    retry.WithDelay(100*time.Millisecond),
+    retry.WithDelayStrategy(&CustomDelay{}),
 )
 ```
 
@@ -158,11 +181,39 @@ err := retry.Retry(ctx, businessFunction,
 
 #### `WithBackoff(enable bool) Option`
 
-启用或禁用指数退避。
+启用或禁用指数退避（兼容性选项）。
+
+#### `WithExponentialBackoff(maxDelay time.Duration) Option`
+
+设置指数退避策略。
+
+#### `WithDelayStrategy(strategy DelayStrategy) Option`
+
+设置自定义延迟策略。
 
 #### `WithMaxDelay(maxDelay time.Duration) Option`
 
 设置最大重试间隔（用于指数退避）。
+
+### 延迟策略
+
+#### `DelayStrategy`
+
+延迟策略接口，用于自定义延迟逻辑。
+
+```go
+type DelayStrategy interface {
+    Delay(ctx context.Context, attempt int, baseDelay time.Duration) error
+}
+```
+
+#### `FixedDelay`
+
+固定延迟策略，每次重试使用相同的延迟时间。
+
+#### `ExponentialBackoff`
+
+指数退避策略，延迟时间按指数增长。
 
 ### 错误类型
 

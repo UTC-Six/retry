@@ -6,6 +6,46 @@ import (
 	"time"
 )
 
+// DelayStrategy 延迟策略
+type DelayStrategy interface {
+	Delay(ctx context.Context, attempt int, baseDelay time.Duration) error
+}
+
+// FixedDelay 固定延迟策略
+type FixedDelay struct{}
+
+func (f *FixedDelay) Delay(ctx context.Context, _ int, baseDelay time.Duration) error {
+	select {
+	case <-time.After(baseDelay):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// ExponentialBackoff 指数退避策略
+type ExponentialBackoff struct {
+	MaxDelay time.Duration
+}
+
+func (e *ExponentialBackoff) Delay(ctx context.Context, attempt int, baseDelay time.Duration) error {
+	delay := baseDelay
+	if attempt > 0 {
+		backoffMultiplier := 1 << uint(attempt)
+		delay = time.Duration(int64(baseDelay) * int64(backoffMultiplier))
+		if delay > e.MaxDelay {
+			delay = e.MaxDelay
+		}
+	}
+
+	select {
+	case <-time.After(delay):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // RetryConfig 重试配置
 type RetryConfig struct {
 	// 重试次数，默认3次
@@ -18,9 +58,9 @@ type RetryConfig struct {
 	OnFinalError func(error)
 	// 每次重试前的回调函数
 	OnRetry func(attempt int, err error)
-	// 是否启用指数退避
-	EnableBackoff bool
-	// 最大重试间隔
+	// 延迟策略
+	DelayStrategy DelayStrategy
+	// 最大重试间隔（用于指数退避）
 	MaxDelay time.Duration
 }
 
@@ -65,7 +105,11 @@ func WithOnRetry(handler func(attempt int, err error)) Option {
 // WithBackoff 启用指数退避
 func WithBackoff(enable bool) Option {
 	return func(c *RetryConfig) {
-		c.EnableBackoff = enable
+		if enable {
+			c.DelayStrategy = &ExponentialBackoff{MaxDelay: c.MaxDelay}
+		} else {
+			c.DelayStrategy = &FixedDelay{}
+		}
 	}
 }
 
@@ -73,6 +117,20 @@ func WithBackoff(enable bool) Option {
 func WithMaxDelay(maxDelay time.Duration) Option {
 	return func(c *RetryConfig) {
 		c.MaxDelay = maxDelay
+	}
+}
+
+// WithDelayStrategy 设置自定义延迟策略
+func WithDelayStrategy(strategy DelayStrategy) Option {
+	return func(c *RetryConfig) {
+		c.DelayStrategy = strategy
+	}
+}
+
+// WithExponentialBackoff 设置指数退避策略
+func WithExponentialBackoff(maxDelay time.Duration) Option {
+	return func(c *RetryConfig) {
+		c.DelayStrategy = &ExponentialBackoff{MaxDelay: maxDelay}
 	}
 }
 
@@ -123,25 +181,13 @@ func Retry(ctx context.Context, fn func() error, opts ...Option) error {
 			config.OnRetry(attempt+1, err)
 		}
 
-		// 计算延迟时间
-		delay := config.Delay
-		if config.EnableBackoff {
-			backoffMultiplier := 1 << uint(attempt)
-			delay = time.Duration(int64(delay) * int64(backoffMultiplier))
-			if delay > config.MaxDelay {
-				delay = config.MaxDelay
-			}
+		// 使用延迟策略
+		if config.DelayStrategy == nil {
+			config.DelayStrategy = &FixedDelay{}
 		}
 
-		// 等待
-		if ctx != nil {
-			select {
-			case <-time.After(delay):
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		} else {
-			time.Sleep(delay)
+		if err := config.DelayStrategy.Delay(ctx, attempt, config.Delay); err != nil {
+			return err
 		}
 	}
 
